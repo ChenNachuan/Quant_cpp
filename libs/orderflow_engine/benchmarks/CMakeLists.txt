@@ -8,7 +8,9 @@ target_link_libraries(orderflow_replay_bench PRIVATE
 )
 
 if(ORDERFLOW_ENGINE_ENABLE_WARNINGS)
-    if(MSVC)
+    if(COMMAND quant_cpp_enable_warnings)
+        quant_cpp_enable_warnings(orderflow_replay_bench)
+    elseif(MSVC)
         target_compile_options(orderflow_replay_bench PRIVATE /W4 /permissive-)
     else()
         target_compile_options(orderflow_replay_bench PRIVATE -Wall -Wextra -Wpedantic)
