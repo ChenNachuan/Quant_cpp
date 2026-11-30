@@ -173,7 +173,9 @@ namespace {
         level.remove_order(&o2);
         EXPECT_EQ(o2.prev, nullptr);
         EXPECT_EQ(o2.next, nullptr);
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
         EXPECT_EQ(o2.level, nullptr);
+#endif
         EXPECT_EQ(o1.next, &o3);
         EXPECT_EQ(o3.prev, &o1);
         EXPECT_EQ(level.total_volume(), 400);
@@ -183,7 +185,9 @@ namespace {
         level.remove_order(&o1);
         EXPECT_EQ(o1.prev, nullptr);
         EXPECT_EQ(o1.next, nullptr);
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
         EXPECT_EQ(o1.level, nullptr);
+#endif
         EXPECT_EQ(level.head(), &o3);
         EXPECT_EQ(level.tail(), &o3);
         EXPECT_EQ(o3.prev, nullptr);
@@ -396,6 +400,73 @@ namespace {
             EXPECT_FALSE(book.is_good());
             EXPECT_EQ(book.order_count(), size_t{0});
         }
+    }
+
+    // #12 CustomInitialCapacity
+    TEST(OrderBookTest, CustomInitialCapacity) {
+        for (const size_t cap : {size_t{0}, size_t{16384}}) {
+            OrderBook book(cap);
+            book.apply(make_event(kTime0930Ns, 1, 101, 100000, 500, EventType::ADD, Side::BUY));
+            book.apply(make_event(kTime0930Ns, 2, 101, 100000, 200, EventType::EXECUTE, Side::BUY));
+            ASSERT_TRUE(book.is_good());
+            ASSERT_TRUE(book.best_bid().has_value());
+            EXPECT_EQ(*book.best_bid(), 100000);
+            EXPECT_EQ(*book.bid_volume_at(100000), 300);
+            book.apply(make_event(kTime0930Ns, 3, 101, 100000, 300, EventType::CANCEL, Side::BUY));
+            EXPECT_TRUE(book.is_good());
+            EXPECT_EQ(book.order_count(), size_t{0});
+        }
+    }
+
+    // #13 ResetAndReuseForAnotherStock
+    TEST(OrderBookTest, ResetAndReuseForAnotherStock) {
+        OrderBook book;
+        // Stock A around 10.00 RMB, including a pending trade and an invalid cancel
+        book.apply(make_event(kTime0930Ns, 1, 101, 100000, 300, EventType::ADD, Side::BUY));
+        book.apply(make_event(kTime0930Ns, 2, 102, 100100, 400, EventType::ADD, Side::SELL));
+        book.apply(make_event(kTime0930Ns, 3, 999, 100000, 50, EventType::EXECUTE, Side::BUY));
+        book.apply(make_event(kTime0930Ns, 4, 888, 100000, 100, EventType::CANCEL, Side::BUY));
+        EXPECT_FALSE(book.is_good());
+        EXPECT_FALSE(book.in_batch_auction());
+        EXPECT_EQ(book.order_count(), size_t{2});
+
+        book.reset();
+        EXPECT_TRUE(book.is_good());
+        EXPECT_TRUE(book.in_batch_auction());
+        EXPECT_EQ(book.ob_state(), 0);
+        EXPECT_EQ(book.order_count(), size_t{0});
+        EXPECT_EQ(book.bid_level_count(), size_t{0});
+        EXPECT_EQ(book.ask_level_count(), size_t{0});
+        EXPECT_FALSE(book.best_bid().has_value());
+        EXPECT_FALSE(book.best_ask().has_value());
+        EXPECT_EQ(book.get_order(101), nullptr);
+
+        // Stock B around 200.00 RMB
+        book.apply(make_event(kTime0930Ns, 10, 201, 2000000, 500, EventType::ADD, Side::BUY));
+        book.apply(make_event(kTime0930Ns, 11, 202, 2001000, 600, EventType::ADD, Side::SELL));
+        EXPECT_TRUE(book.is_good());
+        EXPECT_FALSE(book.in_batch_auction());
+        EXPECT_EQ(book.order_count(), size_t{2});
+        ASSERT_TRUE(book.best_bid().has_value());
+        ASSERT_TRUE(book.best_ask().has_value());
+        EXPECT_EQ(*book.best_bid(), 2000000);
+        EXPECT_EQ(*book.best_ask(), 2001000);
+    }
+
+    // #14 CustomTickSizeEtf
+    TEST(OrderBookTest, CustomTickSizeEtf) {
+        OrderBook book(OrderBook::kDefaultInitialCapacity, 10);
+        book.apply(make_event(kTime0930Ns, 1, 101, 20180, 1000, EventType::ADD, Side::BUY));
+        book.apply(make_event(kTime0930Ns, 2, 102, 20190, 2000, EventType::ADD, Side::SELL));
+        EXPECT_TRUE(book.is_good());
+        EXPECT_EQ(*book.best_bid(), 20180);
+        EXPECT_EQ(*book.best_ask(), 20190);
+        EXPECT_EQ(*book.bid_volume_at(20180), 1000);
+
+        book.reset(10);
+        book.apply(make_event(kTime0930Ns, 3, 201, 20210, 500, EventType::ADD, Side::BUY));
+        EXPECT_TRUE(book.is_good());
+        EXPECT_EQ(*book.best_bid(), 20210);
     }
 
 } // namespace

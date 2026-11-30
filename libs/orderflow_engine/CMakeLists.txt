@@ -32,6 +32,12 @@ option(ORDERFLOW_ENGINE_BUILD_BENCHMARKS "Build benchmark programs" ${_ORDERFLOW
 option(ORDERFLOW_ENGINE_BUILD_EXAMPLES   "Build example programs" OFF)
 option(ORDERFLOW_ENGINE_ENABLE_WARNINGS  "Enable strict compiler warnings" ON)
 
+set(ORDERFLOW_ENGINE_HASH_MAP "boost" CACHE STRING "HashMap backend: boost | ankerl | absl | std")
+set_property(CACHE ORDERFLOW_ENGINE_HASH_MAP PROPERTY STRINGS boost ankerl absl std)
+
+set(ORDERFLOW_ENGINE_PRICE_LEVEL "tick_array" CACHE STRING "PriceLevel container: tick_array | flat_pool | flat_soa | map")
+set_property(CACHE ORDERFLOW_ENGINE_PRICE_LEVEL PROPERTY STRINGS tick_array flat_pool flat_soa map)
+
 # ------------------------------------------------------------------------------
 # Sources & Headers
 # ------------------------------------------------------------------------------
@@ -80,6 +86,134 @@ target_include_directories(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
 )
 
 target_compile_features(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY} cxx_std_20)
+
+# ------------------------------------------------------------------------------
+# HashMap Backend Selection
+# ------------------------------------------------------------------------------
+string(TOLOWER "${ORDERFLOW_ENGINE_HASH_MAP}" _ORDERFLOW_HASH_MAP_LOWER)
+message(STATUS "Orderflow_engine HashMap backend: ${_ORDERFLOW_HASH_MAP_LOWER}")
+
+if(_ORDERFLOW_HASH_MAP_LOWER STREQUAL "std")
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_HASH_BACKEND_STD
+    )
+elseif(_ORDERFLOW_HASH_MAP_LOWER STREQUAL "ankerl")
+    include(FetchContent)
+    if(CMAKE_VERSION VERSION_LESS 3.25)
+        FetchContent_Declare(
+            unordered_dense
+            URL https://github.com/martinus/unordered_dense/archive/refs/tags/v4.5.0.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+    else()
+        FetchContent_Declare(
+            unordered_dense
+            URL https://github.com/martinus/unordered_dense/archive/refs/tags/v4.5.0.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SYSTEM
+        )
+    endif()
+    FetchContent_MakeAvailable(unordered_dense)
+    target_link_libraries(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        unordered_dense::unordered_dense
+    )
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_HASH_BACKEND_ANKERL
+    )
+elseif(_ORDERFLOW_HASH_MAP_LOWER STREQUAL "boost")
+    find_package(Boost 1.81 CONFIG QUIET)
+    if(Boost_FOUND)
+        target_link_libraries(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+            Boost::headers
+        )
+    else()
+        include(FetchContent)
+        set(BOOST_INCLUDE_LIBRARIES "unordered" CACHE STRING "" FORCE)
+        set(BOOST_ENABLE_CMAKE ON CACHE BOOL "" FORCE)
+        if(CMAKE_VERSION VERSION_LESS 3.25)
+            FetchContent_Declare(
+                boost
+                URL https://github.com/boostorg/boost/releases/download/boost-1.87.0/boost-1.87.0-cmake.tar.xz
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            )
+        else()
+            FetchContent_Declare(
+                boost
+                URL https://github.com/boostorg/boost/releases/download/boost-1.87.0/boost-1.87.0-cmake.tar.xz
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+                SYSTEM
+            )
+        endif()
+        FetchContent_MakeAvailable(boost)
+        target_link_libraries(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+            Boost::unordered
+        )
+    endif()
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_HASH_BACKEND_BOOST
+    )
+elseif(_ORDERFLOW_HASH_MAP_LOWER STREQUAL "absl")
+    find_package(absl CONFIG QUIET)
+    if(NOT absl_FOUND)
+        include(FetchContent)
+        set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
+        set(ABSL_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+        set(ABSL_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+        if(CMAKE_VERSION VERSION_LESS 3.25)
+            FetchContent_Declare(
+                abseil-cpp
+                URL https://github.com/abseil/abseil-cpp/archive/refs/tags/20250127.0.tar.gz
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            )
+        else()
+            FetchContent_Declare(
+                abseil-cpp
+                URL https://github.com/abseil/abseil-cpp/archive/refs/tags/20250127.0.tar.gz
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+                SYSTEM
+            )
+        endif()
+        FetchContent_MakeAvailable(abseil-cpp)
+    endif()
+    target_link_libraries(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        absl::flat_hash_map
+    )
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_HASH_BACKEND_ABSL
+    )
+else()
+    message(FATAL_ERROR
+        "Unsupported ORDERFLOW_ENGINE_HASH_MAP='${ORDERFLOW_ENGINE_HASH_MAP}'. Expected one of: std, ankerl, boost, absl"
+    )
+endif()
+
+# ------------------------------------------------------------------------------
+# PriceLevel Container Selection
+# ------------------------------------------------------------------------------
+string(TOLOWER "${ORDERFLOW_ENGINE_PRICE_LEVEL}" _ORDERFLOW_PRICE_LEVEL_LOWER)
+message(STATUS "Orderflow_engine PriceLevel backend: ${_ORDERFLOW_PRICE_LEVEL_LOWER}")
+
+if(_ORDERFLOW_PRICE_LEVEL_LOWER STREQUAL "map")
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_PRICE_LEVEL_BACKEND_MAP
+    )
+elseif(_ORDERFLOW_PRICE_LEVEL_LOWER STREQUAL "flat_soa")
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA
+    )
+elseif(_ORDERFLOW_PRICE_LEVEL_LOWER STREQUAL "flat_pool")
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_POOL
+    )
+elseif(_ORDERFLOW_PRICE_LEVEL_LOWER STREQUAL "tick_array")
+    target_compile_definitions(orderflow_engine ${ORDERFLOW_ENGINE_VISIBILITY}
+        ORDERFLOW_PRICE_LEVEL_BACKEND_TICK_ARRAY
+    )
+else()
+    message(FATAL_ERROR
+        "Unsupported ORDERFLOW_ENGINE_PRICE_LEVEL='${ORDERFLOW_ENGINE_PRICE_LEVEL}'. Expected one of: map, flat_soa, flat_pool, tick_array"
+    )
+endif()
 
 # ------------------------------------------------------------------------------
 # Subdirectories (Tests / Benchmarks / Examples)

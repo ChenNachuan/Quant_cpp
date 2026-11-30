@@ -13,7 +13,10 @@ namespace orderflow_engine {
         assert(order != nullptr);
         assert(order->volume > 0);
         assert(order->price == price_);
-        assert(order->level == nullptr && order->prev == nullptr && order->next == nullptr);
+        assert(order->prev == nullptr && order->next == nullptr);
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
+        assert(order->level == nullptr);
+#endif
 
         order->next = nullptr;
         //如果订单为空，将头指针指向这笔订单
@@ -31,7 +34,9 @@ namespace orderflow_engine {
             tail_ = order;
 
         }
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
         order->level = this;
+#endif
 
         order_count_++;
         tol_volume_ += order->volume;
@@ -41,7 +46,9 @@ namespace orderflow_engine {
     //price level 的撤单函数
     void PriceLevel::remove_order(Order* order) {
         assert(order != nullptr);
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
         assert(order->level == this);
+#endif
 
         if (order->prev != nullptr) { // 处理订单左侧
             order->prev->next = order->next;
@@ -61,8 +68,9 @@ namespace orderflow_engine {
         }
         order->prev = nullptr;
         order->next = nullptr;
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
         order->level = nullptr;
-
+#endif
 
         order_count_--;
         tol_volume_ -= order->volume;
@@ -71,7 +79,9 @@ namespace orderflow_engine {
 
     void PriceLevel::reduce_order(Order* order, int64_t volume) {
         assert(order != nullptr);
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
         assert(order->level == this);
+#endif
         assert(volume > 0);
         assert(volume <= order->volume);
         assert(tol_volume_ >= order->volume);

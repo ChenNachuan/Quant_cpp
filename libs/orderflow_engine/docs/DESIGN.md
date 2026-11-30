@@ -27,16 +27,21 @@
    - 将 `prev` / `next` 指针直接嵌入 `Order` 节点，`PriceLevel` 仅持有 `head_` 和 `tail_`。相比 `std::list` 省去每次入队/出队的额外节点堆分配，同时保证队尾追加与任意位置摘除均为严格 $O(1)$。
 4. **`Order` 内嵌 `void* level` 回指所属 `PriceLevel`**
    - 撤单或成交时通过 `order_id` 拿到 `Order*` 后，顺着 `level` 回指即可在 $O(1)$ 时间内直接定位到对应 `PriceLevel`，无需再到价位映射表中执行一次 $O(\log N)$ 的价格查找。
-5. **买卖两侧价位表采用有序 `std::map`**
-   - 买侧 `bids` 使用降序比较器（`std::greater<int64_t>`），卖侧 `asks` 使用升序比较器（`std::less<int64_t>`），使得两侧的 `begin()` 始终分别为 `best_bid` 和 `best_ask`。同时 `std::map` 的节点地址稳定性保证 `Order::level` 指针在其他价位增删时不会失效。
-6. **全局订单索引采用 `std::unordered_map`**
+5. **买卖两侧价位表采用扁平化容器 `detail::PriceLevelSide`（默认 `tick_array`）**
+   - 通过 [`detail/price_level_side.h`](../include/orderflow_engine/detail/price_level_side.h) 与 CMake 选项 `ORDERFLOW_ENGINE_PRICE_LEVEL` 支持编译期切换 `tick_array`（默认）/ `flat_pool` / `flat_soa` / `map`。
+   - 默认后端 `tick_array` 为每侧分配 8192 档直接偏移数组（可配置 `tick_size`，默认 `100` 对应股票 0.01 元，ETF 可传 `10` 对应 0.001 元；首次写入居中锚定）+ 两级 64 位位图（`std::countl_zero` / `std::countr_zero` 跳空档），`ADD`/`CANCEL`/`EXECUTE` 全路径均为严格 $O(1)$ 下标/指针直达；越界涨跌停或非整 tick 自动降级到 `std::map` `overflow_`。
+   - `OrderBook::reset(int64_t tick_size = 0)` 支持跨标的/跨交易日实例复用：`tick_array` 仅遍历两级摘要位图中置 1 的脏字清零（不 `memset` 512 KB 槽位数组），并在下一只标的首笔入簿时自动重新锚定价格窗口。
+6. **全局订单索引采用 `detail::FlatHashMap`（默认 `boost::unordered_flat_map`）**
    - 维护 `order_id -> Order*` 映射，确保每笔 `CANCEL` 与 `EXECUTE` 都能在平均 $O(1)$ 时间内定位目标订单。
+   - 通过 [`detail/hash_map.h`](../include/orderflow_engine/detail/hash_map.h) 与 CMake 选项 `ORDERFLOW_ENGINE_HASH_MAP` 支持编译期切换后端（`boost` / `ankerl` / `absl` / `std`），默认选用实测吞吐最优的 `boost::unordered_flat_map`。
+   - `OrderBook` 构造函数提供可选参数 `explicit OrderBook(size_t initial_capacity = 4096, int64_t tick_size = 100)` 对 `order_index_` 做初始 `reserve`；对大深度盘口（如 10 万活跃挂单）可传入更大的初始容量以消除回放途中的动态 rehash 尖峰。
 7. **增量维护价位汇总量**
    - `PriceLevel` 在每次 `add_order` / `reduce_order` / `remove_order` 时同步加减 `tol_volume_` 与 `order_count_`，特征提取器读取任意价位深度只需 $O(1)$ 访问，无需遍历链表求和。
 8. **`pending_trades` 乱序成交兜底**
    - 在上交所逐笔流中，成交事件偶发先于对应的委托事件到达。当 `EXECUTE` 在 `order_index` 中找不到目标订单时，先按 `order_id` 将成交量暂存到 `pending_trades`；待后续 `ADD` 到达时优先扣除提前成交量，仅将剩余有效量挂入订单簿。
-9. **分阶段内存管理策略**
-   - 早期阶段优先使用常规动态分配（`new` / `delete`）以验证逻辑正确性与测试覆盖度；逻辑完备后再无感切换为 `OrderPool` 对象池，避免过早引入复杂性。
+9. **`OrderPool` 分段对象池内存管理**
+   - [`OrderPool`](../include/orderflow_engine/order_pool.h) 采用“分段连续内存块（Chunked Slab，默认 `4096` 槽/块）+ 侵入式 LIFO 空闲链表（Free-List）”替代逐笔 `new`/`delete`。
+   - 旧块永不搬迁，确保 `PriceLevel` 与 `order_index_` 持有的 `Order*` 指针在池扩容期间 100% 稳定；`Slot` 通过 `union { Slot* next_free; Order order; }` 配合 C++20 `std::construct_at` / `std::destroy_at` 实现零额外内存开销的生命周期管理；`~OrderBook() = default` 按块释放内存，析构复杂度从 $O(N)$ 降至 $O(\text{块数})$。
 
 ---
 
@@ -96,11 +101,23 @@
 
 ---
 
-## 六、后续性能优化方向
+## 六、性能优化进展与后续方向
 
-当基础功能与全量快照对拍验证通过后，可按以下优先级推进低开销优化（均不影响对外接口契约）：
-
-1. **内存分配优化**：将 `Order` 的 `new`/`delete` 替换为基于连续内存块的 `free-list` 对象池（`OrderPool`），消除频繁系统堆分配开销。
-2. **订单哈希索引优化**：将 `std::unordered_map` 替换为开放寻址哈希表（如 `flat_hash_map`），减少链表节点跳跃与缓存未命中。
-3. **价位表容器优化**：将买卖两侧 `std::map` 替换为连续内存的有序数组（Sorted Vector）配合二分查找（或墓碑惰性清理），提升深度遍历的缓存局部性。
-4. **快照懒更新（Lazy Snapshot）**：在高频逐笔事件流中仅标记脏状态，仅当到达固定采样间隔需要输出特征时才读取盘口前 $N$ 档。
+1. **已完成 — 内存分配优化（`OrderPool`）**：已将 `Order` 的 `new`/`delete` 替换为基于分段连续内存块的 `free-list` 对象池（[`OrderPool`](../include/orderflow_engine/order_pool.h)），消除频繁系统堆分配与 $O(N)$ 析构开销。
+2. **已完成 — 订单哈希索引优化（`detail::FlatHashMap`）**：已通过编译期可切换适配层对比 `std::unordered_map`、`ankerl::unordered_dense::map`、`absl::flat_hash_map` 与 `boost::unordered_flat_map`。在 AppleClang 21 ARM64（`-O3`，100 万事件回放，`OrderPool` + `reserve(4096)`）实测中位数吞吐（M events/s）如下：
+   - `normal`（4,996 活跃单）：`std` 39.88 / `ankerl` 46.80 / `absl` 45.20 / **`boost` 68.16**（1.71x）
+   - `deep`（99,998 活跃单）：`std` 25.69 / `ankerl` 28.98 / `absl` 33.65 / **`boost` 46.55**（1.81x）
+   - `churn`（高频撤单）：`std` 48.55 / `ankerl` 58.23 / **`absl` 59.75** / `boost` 59.35（1.22x）
+   - `auction`（集合竞价过渡）：`std` 43.76 / `ankerl` 61.00 / `absl` 52.60 / **`boost` 65.30**（1.49x）
+   - 综合吞吐与 header-only 工程代价，默认选定 `boost::unordered_flat_map`；同时 `deep` 场景下将 `initial_capacity` 从 `4096` 调大至 `131072` 可消除回放中途 rehash，使 `Max` 批次延迟峰值从 ~7.28 μs 降至 ~0.81 μs。
+3. **已完成 — 价位表容器优化（`detail::PriceLevelSide`）**：对比 `std::map`、`flat_soa`（移除 `Order::level`）、`flat_pool`（有序数组 + `PriceLevelPool`）与 `tick_array`（直接偏移数组 + 64 位两级位图）。在固定 `OrderPool` + `boost::unordered_flat_map` 下（100 万事件回放，`deep` 指定 `--initial-capacity 131072`）：
+   - 纯回放中位数吞吐（M events/s）：
+     - `normal`：`map` 54.58 / `flat_soa` 47.48 / `flat_pool` 59.37 / **`tick_array` 64.09**（1.17x）
+     - `deep`：`map` 43.35 / `flat_soa` 37.13 / `flat_pool` 45.10 / **`tick_array` 51.77**（1.19x）
+     - `churn`：`map` 51.94 / `flat_soa` 47.77 / `flat_pool` 55.88 / **`tick_array` 65.99**（1.27x）
+     - `auction`：`map` 52.49 / `flat_soa` 46.22 / `flat_pool` 56.97 / **`tick_array` 60.39**（1.15x）
+   - `--snapshot-every 100`（每 100 笔读取前 10 档）：`normal` 下 `tick_array` 达 **58.79 M/s**（P99 = 21.48 ns），`deep` 下达 **50.17 M/s**（P99 = 31.91 ns）。
+   - 实测表明保留 `Order::level` $O(1)$ 直达至关重要（`flat_soa` 每次撤单/成交搜表反而慢于 `std::map`），最终选定 `tick_array` 作为默认后端。
+   - **真实市场数据实测（`Quant_Data` `2025-01-02`）**：在默认全链路（`OrderPool + boost::unordered_flat_map + tick_array`）下，A 股代表性股票（`300750.SZ` / `000858.SZ` / `000001.SZ` / `600000.SH`）达到 **65.95–88.34 M events/s**（`300750.SZ` 相比 `std::unordered_map + std::map` 提速 **2.16x**）；创业板 ETF `159915.SZ`（95.9 万笔，传入 `tick_size = 10`）达到 **74.07–79.17 M events/s**（Best **80.81 M/s**）。
+   - 两次横向实验及真实数据实测的完整吞吐、延迟分位数（P50 / P99 / P99.9 / Max）及复现命令详见 [性能评测与选型实验报告](BENCHMARKS.md)。
+4. **后续 — 快照懒更新与特征提取器**：在高频逐笔事件流中仅标记脏状态，仅当到达固定采样间隔需要输出特征时才读取盘口前 $N$ 档。

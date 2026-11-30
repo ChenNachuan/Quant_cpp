@@ -23,15 +23,37 @@ target_link_libraries(test_order_book PRIVATE
     GTest::gtest_main
 )
 
+add_executable(test_order_pool
+    test_order_pool.cpp
+)
+
+target_link_libraries(test_order_pool PRIVATE
+    orderflow_engine::orderflow_engine
+    GTest::gtest_main
+)
+
+add_executable(test_price_level_side
+    test_price_level_side.cpp
+)
+
+target_link_libraries(test_price_level_side PRIVATE
+    orderflow_engine::orderflow_engine
+    GTest::gtest_main
+)
+
 if(ORDERFLOW_ENGINE_ENABLE_WARNINGS)
-    if(COMMAND quant_cpp_enable_warnings)
-        quant_cpp_enable_warnings(test_order_book)
-    elseif(MSVC)
-        target_compile_options(test_order_book PRIVATE /W4 /permissive-)
-    else()
-        target_compile_options(test_order_book PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
+    foreach(_tgt IN ITEMS test_order_book test_order_pool test_price_level_side)
+        if(COMMAND quant_cpp_enable_warnings)
+            quant_cpp_enable_warnings(${_tgt})
+        elseif(MSVC)
+            target_compile_options(${_tgt} PRIVATE /W4 /permissive-)
+        else()
+            target_compile_options(${_tgt} PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+    endforeach()
 endif()
 
 include(GoogleTest)
 gtest_discover_tests(test_order_book)
+gtest_discover_tests(test_order_pool)
+gtest_discover_tests(test_price_level_side)

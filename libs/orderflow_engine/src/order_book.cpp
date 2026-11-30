@@ -13,34 +13,39 @@ namespace orderflow_engine {
         constexpr uint64_t kCloseAuctionStartNs = 145'700'000ULL * 1'000'000ULL; // 14:57:00.000
     }
 
-    std::optional<int64_t> OrderBook::best_ask() const {
-        if (ask_.empty()) {
-            return std::nullopt;
+    OrderBook::OrderBook(size_t initial_capacity, int64_t tick_size)
+        : ask_(tick_size), bid_(tick_size) {
+        if (initial_capacity > 0) {
+            order_index_.reserve(initial_capacity);
         }
-        return ask_.begin()->first;
+    }
+
+    void OrderBook::reset(int64_t tick_size) {
+        ask_.reset(tick_size);
+        bid_.reset(tick_size);
+        order_index_.clear();
+        pending_trade_.clear();
+        order_pool_.reset();
+        is_good_ = true;
+        ob_state_ = 0;
+        in_batch_auction_ = true;
+        last_timestamp_ = 0;
+    }
+
+    std::optional<int64_t> OrderBook::best_ask() const {
+        return ask_.best_price();
     }
 
     std::optional<int64_t> OrderBook::best_bid() const {
-        if (bid_.empty()) {
-            return std::nullopt;
-        }
-        return bid_.begin()->first;
+        return bid_.best_price();
     }
 
     std::optional<int64_t> OrderBook::ask_volume_at(int64_t price) const {
-        auto it = ask_.find(price);
-        if (it == ask_.end()) {
-            return std::nullopt;
-        }
-        return it->second.total_volume();
+        return ask_.volume_at(price);
     }
 
     std::optional<int64_t> OrderBook::bid_volume_at(int64_t price) const {
-        auto it = bid_.find(price);
-        if (it == bid_.end()) {
-            return std::nullopt;
-        }
-        return it->second.total_volume();
+        return bid_.volume_at(price);
     }
 
     const Order* OrderBook::get_order(uint64_t order_id) const {
@@ -128,23 +133,21 @@ namespace orderflow_engine {
         if (remaining_volume == 0){return;}
 
         // 将剩余部分初始化成一笔新订单
-        auto* order = new Order{
+        auto* order = order_pool_.allocate(Order{
             .order_id = event.order_id,
             .timestamp = event.timestamp,
             .price = event.price,
             .volume = remaining_volume,
             .original_volume = event.volume,
             .side = event.side
-        };
+        });
 
         // 根据ask/bid 挂进对应的订单簿
         if (order->side == Side::BUY) {
-            auto it = bid_.try_emplace(event.price, event.price).first;
-            it->second.add_order(order);
+            bid_.get_or_create(event.price)->add_order(order);
             order_index_.emplace(order->order_id, order);
         } else {
-            auto it = ask_.try_emplace(event.price, event.price).first;
-            it->second.add_order(order);
+            ask_.get_or_create(event.price)->add_order(order);
             order_index_.emplace(order->order_id, order);
         }
 
@@ -161,23 +164,16 @@ namespace orderflow_engine {
 
         Order* order = it->second;
 
-        // 查找对应的订单，将其 level 转化为 PriceLevel* 然后移除对应的 Order
-        auto* level = static_cast<PriceLevel*>(order->level);
-        level->remove_order(order);
-
-        // 将空 PriceLevel 删除
-        if (level->is_empty()) {
-            // 从对应的订单簿中移除空 PriceLevel
-            if (order->side == Side::SELL) {
-                ask_.erase(order->price);
-            }else {
-                bid_.erase(order->price);
-            }
+        // 从对应价位队列移除订单（空档位自动清理）
+        if (order->side == Side::SELL) {
+            ask_.remove_order(order);
+        } else {
+            bid_.remove_order(order);
         }
 
         // 释放对应订单的内存
         order_index_.erase(it);
-        delete order;
+        order_pool_.deallocate(order);
 
     }
 
@@ -202,30 +198,17 @@ namespace orderflow_engine {
             return;
         }
 
-        // 在对应的 PriceLevel reduce 对应订单
-        auto* level = static_cast<PriceLevel*>(order->level);
-        level->reduce_order(order, event.volume);
+        // 在对应的 PriceLevel 扣减订单量，若完全成交则移除并清理空档位
+        const bool filled = (order->side == Side::BUY)
+            ? bid_.reduce_and_maybe_remove_order(order, event.volume)
+            : ask_.reduce_and_maybe_remove_order(order, event.volume);
 
-        if (order->volume == 0) {
-            level->remove_order(order);
-            if (level->is_empty()) {
-                if (order->side == Side::BUY) {
-                    bid_.erase(order->price);
-                } else {
-                    ask_.erase(order->price);
-                }
-            }
+        if (filled) {
             // 释放内存
             order_index_.erase(it);
-            delete order;
+            order_pool_.deallocate(order);
         }
 
-    }
-
-    OrderBook::~OrderBook() {
-        for (const auto& [order_id, order] : order_index_) {
-            delete order;
-        }
     }
 
 }

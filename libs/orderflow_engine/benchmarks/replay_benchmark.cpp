@@ -34,6 +34,9 @@ namespace {
         size_t runs = 5;
         size_t warmup = 1;
         size_t batch_size = 64;
+        size_t initial_capacity = OrderBook::kDefaultInitialCapacity;
+        int64_t tick_size = OrderBook::kDefaultTickSize;
+        size_t snapshot_every = 0;
     };
 
     struct EventStats {
@@ -69,6 +72,9 @@ namespace {
             << "  --warmup <W>          untimed warmup passes (default: 1)\n"
             << "  --runs <R>            timed throughput passes (default: 5)\n"
             << "  --batch-size <B>      events per latency sample, 0 to skip (default: 64)\n"
+            << "  --initial-capacity <N> initial order_index reserve size (default: 4096)\n"
+            << "  --tick-size <T>       price tick size in *10000 units, e.g. 100 for stock, 10 for ETF (default: 100)\n"
+            << "  --snapshot-every <K>  sample top-10 bid/ask levels every K events, 0 to disable (default: 0)\n"
             << "  -h, --help            show this help message\n";
     }
 
@@ -124,6 +130,12 @@ namespace {
                 opts.warmup = parse_size_arg(need_value("--warmup"), "--warmup");
             } else if (arg == "--batch-size") {
                 opts.batch_size = parse_size_arg(need_value("--batch-size"), "--batch-size");
+            } else if (arg == "--initial-capacity") {
+                opts.initial_capacity = parse_size_arg(need_value("--initial-capacity"), "--initial-capacity");
+            } else if (arg == "--tick-size") {
+                opts.tick_size = static_cast<int64_t>(parse_size_arg(need_value("--tick-size"), "--tick-size"));
+            } else if (arg == "--snapshot-every") {
+                opts.snapshot_every = parse_size_arg(need_value("--snapshot-every"), "--snapshot-every");
             } else if (arg == "--input") {
                 opts.input_path = need_value("--input");
             } else if (arg == "--format") {
@@ -174,6 +186,25 @@ namespace {
     }
 
     // 防止 -O3 死代码消除：消费盘口最终状态并写入 volatile sink
+    int64_t observe_top10(const OrderBook& book) {
+        int64_t acc = 0;
+        int b = 0;
+        for (const auto& [price, level] : *book.bid()) {
+            if (b++ >= 10) {
+                break;
+            }
+            acc ^= price ^ (level.total_volume() << 1);
+        }
+        int a = 0;
+        for (const auto& [price, level] : *book.ask()) {
+            if (a++ >= 10) {
+                break;
+            }
+            acc ^= (price * 3) ^ (level.total_volume() << 2);
+        }
+        return acc;
+    }
+
     int64_t observe_book(const OrderBook& book) {
         int64_t acc = static_cast<int64_t>(book.order_count()) ^
                       (static_cast<int64_t>(book.bid_level_count()) << 16) ^
@@ -242,6 +273,8 @@ int main(int argc, char** argv) {
 #endif
         std::cout << "Source      : " << meta.source_name << "\n";
         std::cout << "Description : " << meta.description << "\n";
+        std::cout << "HashMap     : " << OrderBook::hash_map_backend() << "\n";
+        std::cout << "PriceLevel  : " << OrderBook::price_level_backend() << "\n";
         std::cout << std::fixed << std::setprecision(2);
         std::cout << "Load time   : " << load_ms << " ms\n";
         std::cout << "Events      : " << stats.total
@@ -251,13 +284,16 @@ int main(int argc, char** argv) {
                   << ", MODIFY=" << stats.modify << ")\n";
         std::cout << "Config      : warmup=" << opts.warmup
                   << ", runs=" << opts.runs
-                  << ", batch_size=" << opts.batch_size << "\n\n";
+                  << ", batch_size=" << opts.batch_size
+                  << ", initial_capacity=" << opts.initial_capacity
+                  << ", tick_size=" << opts.tick_size
+                  << ", snapshot_every=" << opts.snapshot_every << "\n\n";
 
         volatile int64_t anti_dce_sink = 0;
 
         // 2. 预热阶段（不计时）
         for (size_t w = 0; w < opts.warmup; ++w) {
-            OrderBook warmup_book;
+            OrderBook warmup_book(opts.initial_capacity, opts.tick_size);
             for (const auto& ev : events) {
                 warmup_book.apply(ev);
             }
@@ -270,14 +306,26 @@ int main(int argc, char** argv) {
         BookSummary final_summary;
 
         for (size_t r = 0; r < opts.runs; ++r) {
-            OrderBook book;
+            OrderBook book(opts.initial_capacity, opts.tick_size);
+            int64_t snap_acc = 0;
             const auto t0 = Clock::now();
-            for (const auto& ev : events) {
-                book.apply(ev);
+            if (opts.snapshot_every == 0) {
+                for (const auto& ev : events) {
+                    book.apply(ev);
+                }
+            } else {
+                size_t cnt = 0;
+                for (const auto& ev : events) {
+                    book.apply(ev);
+                    if (++cnt == opts.snapshot_every) {
+                        cnt = 0;
+                        snap_acc ^= observe_top10(book);
+                    }
+                }
             }
             const auto t1 = Clock::now();
 
-            anti_dce_sink ^= observe_book(book);
+            anti_dce_sink ^= observe_book(book) ^ snap_acc;
             const double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
             run_ms_list.push_back(elapsed_ms);
 
@@ -319,7 +367,7 @@ int main(int argc, char** argv) {
             std::vector<double> batch_ns_per_event;
             batch_ns_per_event.reserve(num_batches);
 
-            OrderBook hist_book;
+            OrderBook hist_book(opts.initial_capacity, opts.tick_size);
             size_t idx = 0;
             for (size_t b = 0; b < num_batches; ++b) {
                 const auto bt0 = Clock::now();

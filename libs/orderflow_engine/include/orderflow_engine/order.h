@@ -18,7 +18,9 @@ namespace orderflow_engine {
 
         Order* prev = nullptr;
         Order* next = nullptr;
+#if !defined(ORDERFLOW_PRICE_LEVEL_BACKEND_FLAT_SOA)
         void* level = nullptr;
+#endif
 
         Side side = Side::UNKNOWN;
     };
