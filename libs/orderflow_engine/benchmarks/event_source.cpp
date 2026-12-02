@@ -1,14 +1,9 @@
 #include "event_source.h"
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <map>
 #include <memory>
 #include <random>
