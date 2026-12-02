@@ -43,8 +43,12 @@ Orderflow_engine/
 ├── include/
 │   └── orderflow_engine/
 │       ├── detail/
-│       │   ├── hash_map.h          # 编译期可切换 FlatHashMap 适配层
-│       │   └── price_level_side.h  # 编译期可切换 PriceLevelSide（tick_array 等）
+│       │   ├── hash_map.h              # 编译期可切换 FlatHashMap 适配层
+│       │   ├── price_level_side.h      # 编译期可切换 PriceLevelSide 分发头
+│       │   ├── price_level_side_tick.h # tick_array 直接数组 + 两级位图后端（默认）
+│       │   ├── price_level_side_pool.h # flat_pool 有序数组 + PriceLevelPool 后端
+│       │   ├── price_level_side_soa.h  # flat_soa 紧凑 SoA 数组后端
+│       │   └── price_level_side_map.h  # std::map 对照后端
 │       ├── types.h             # EventType, Side, Event
 │       ├── order.h             # Order 活跃挂单节点
 │       ├── order_pool.h        # OrderPool 分段对象池
