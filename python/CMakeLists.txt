@@ -1,0 +1,13 @@
+pybind11_add_module(_orderflow_engine MODULE bind.cpp)
+set_target_properties(_orderflow_engine PROPERTIES OUTPUT_NAME "orderflow_engine")
+target_link_libraries(_orderflow_engine PRIVATE orderflow_engine::orderflow_engine)
+
+if(QUANT_CPP_ENABLE_WARNINGS)
+    if(COMMAND quant_cpp_enable_warnings)
+        quant_cpp_enable_warnings(_orderflow_engine)
+    elseif(MSVC)
+        target_compile_options(_orderflow_engine PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(_orderflow_engine PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "event_source.h"
+#include "orderflow_engine/features.h"
 #include "orderflow_engine/order_book.h"
 
 namespace {
@@ -15,12 +16,13 @@ struct CliOptions {
     std::string format = "auto";
     std::string timestamps_path;
     std::string out_csv_path;
+    std::string features_out_csv_path;
 };
 
 void print_usage(const char* prog) {
     std::cerr << "Usage: " << prog
               << " --events <path.bin|csv> --timestamps <ts.txt> --out <rebuilt.csv>"
-              << " [--format auto|bin|csv]\n";
+              << " [--format auto|bin|csv] [--features-out <features.csv>]\n";
 }
 
 CliOptions parse_args(int argc, char** argv) {
@@ -41,6 +43,8 @@ CliOptions parse_args(int argc, char** argv) {
             opts.timestamps_path = next("--timestamps");
         } else if (arg == "--out") {
             opts.out_csv_path = next("--out");
+        } else if (arg == "--features-out") {
+            opts.features_out_csv_path = next("--features-out");
         } else if (arg == "-h" || arg == "--help") {
             print_usage(argv[0]);
             std::exit(0);
@@ -79,6 +83,18 @@ int main(int argc, char** argv) {
         std::ofstream ofs(opts.out_csv_path);
         if (!ofs.is_open()) {
             throw std::runtime_error("Failed to open output CSV: " + opts.out_csv_path);
+        }
+
+        std::ofstream features_ofs;
+        if (!opts.features_out_csv_path.empty()) {
+            features_ofs.open(opts.features_out_csv_path);
+            if (!features_ofs.is_open()) {
+                throw std::runtime_error("Failed to open feature CSV: " + opts.features_out_csv_path);
+            }
+            features_ofs << "timestamp,seq,best_bid,best_ask,mid_price,spread,"
+                         << "bid_depth_1,ask_depth_1,bid_depth_5,ask_depth_5,bid_depth_10,ask_depth_10,"
+                         << "imbalance_1,imbalance_5,imbalance_10,bid_levels,ask_levels,"
+                         << "bid_vwap_5,ask_vwap_5,slope_bid_5,slope_ask_5\n";
         }
 
         ofs << "timestamp,is_good,ob_state,in_batch_auction";
@@ -143,6 +159,17 @@ int main(int argc, char** argv) {
                 ofs << ',' << bp[i] << ',' << bv[i] << ',' << ap[i] << ',' << av[i];
             }
             ofs << '\n';
+
+            if (features_ofs.is_open()) {
+                const uint64_t snap_seq = ev_idx == 0 ? 0 : events[ev_idx - 1].seq;
+                const auto snap = orderflow_engine::FeatureExtractor::extract(book, snap_ts, snap_seq);
+                features_ofs << snap.timestamp << ',' << snap.seq << ',' << snap.best_bid << ',' << snap.best_ask << ','
+                             << snap.mid_price << ',' << snap.spread << ',' << snap.bid_depth_1 << ',' << snap.ask_depth_1 << ','
+                             << snap.bid_depth_5 << ',' << snap.ask_depth_5 << ',' << snap.bid_depth_10 << ',' << snap.ask_depth_10 << ','
+                             << snap.imbalance_1 << ',' << snap.imbalance_5 << ',' << snap.imbalance_10 << ','
+                             << snap.bid_levels << ',' << snap.ask_levels << ',' << snap.bid_vwap_5 << ',' << snap.ask_vwap_5 << ','
+                             << snap.slope_bid_5 << ',' << snap.slope_ask_5 << '\n';
+            }
         }
         const auto t1 = std::chrono::steady_clock::now();
         const double elapsed_ms =

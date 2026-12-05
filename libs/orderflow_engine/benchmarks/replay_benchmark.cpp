@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "event_source.h"
+#include "orderflow_engine/features.h"
 #include "orderflow_engine/order_book.h"
 #include "orderflow_engine/types.h"
 
@@ -19,6 +20,8 @@ namespace {
     using Clock = std::chrono::steady_clock;
     using orderflow_engine::Event;
     using orderflow_engine::EventType;
+    using orderflow_engine::BookSnapshot;
+    using orderflow_engine::FeatureExtractor;
     using orderflow_engine::OrderBook;
     using orderflow_engine::bench::IEventSource;
     using orderflow_engine::bench::MockConfig;
@@ -73,7 +76,7 @@ namespace {
             << "  --batch-size <B>      events per latency sample, 0 to skip (default: 64)\n"
             << "  --initial-capacity <N> initial order_index reserve size (default: 4096)\n"
             << "  --tick-size <T>       price tick size in *10000 units, e.g. 100 for stock, 10 for ETF (default: 100)\n"
-            << "  --snapshot-every <K>  sample top-10 bid/ask levels every K events, 0 to disable (default: 0)\n"
+            << "  --snapshot-every <K>  extract and consume a 19-feature BookSnapshot every K events, 0 to disable (default: 0)\n"
             << "  -h, --help            show this help message\n";
     }
 
@@ -184,24 +187,18 @@ namespace {
         };
     }
 
-    // 防止 -O3 死代码消除：消费盘口最终状态并写入 volatile sink
-    int64_t observe_top10(const OrderBook& book) {
-        int64_t acc = 0;
-        int b = 0;
-        for (const auto& [price, level] : *book.bid()) {
-            if (b++ >= 10) {
-                break;
-            }
-            acc ^= price ^ (level.total_volume() << 1);
-        }
-        int a = 0;
-        for (const auto& [price, level] : *book.ask()) {
-            if (a++ >= 10) {
-                break;
-            }
-            acc ^= (price * 3) ^ (level.total_volume() << 2);
-        }
-        return acc;
+    // Prevent -O3 dead-code elimination while consuming every snapshot field.
+    int64_t observe_snapshot(const BookSnapshot& snap) {
+        return static_cast<int64_t>(snap.timestamp ^ snap.seq) ^ snap.best_bid ^ (snap.best_ask * 3) ^
+               snap.spread ^ snap.bid_depth_1 ^ (snap.ask_depth_1 << 1) ^
+               (snap.bid_depth_5 << 2) ^ (snap.ask_depth_5 << 3) ^
+               (snap.bid_depth_10 << 4) ^ (snap.ask_depth_10 << 5) ^
+               static_cast<int64_t>(snap.imbalance_1 * 1'000'000.0) ^
+               static_cast<int64_t>(snap.imbalance_5 * 1'000'000.0) ^
+               static_cast<int64_t>(snap.imbalance_10 * 1'000'000.0) ^
+               static_cast<int64_t>(snap.bid_levels) ^ (static_cast<int64_t>(snap.ask_levels) << 16) ^
+               static_cast<int64_t>(snap.bid_vwap_5) ^ static_cast<int64_t>(snap.ask_vwap_5) ^
+               static_cast<int64_t>(snap.slope_bid_5) ^ static_cast<int64_t>(snap.slope_ask_5);
     }
 
     int64_t observe_book(const OrderBook& book) {
@@ -318,7 +315,7 @@ int main(int argc, char** argv) {
                     book.apply(ev);
                     if (++cnt == opts.snapshot_every) {
                         cnt = 0;
-                        snap_acc ^= observe_top10(book);
+                        snap_acc ^= observe_snapshot(FeatureExtractor::extract(book, ev.timestamp, ev.seq));
                     }
                 }
             }

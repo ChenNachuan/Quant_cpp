@@ -25,6 +25,7 @@ option(QUANT_CPP_BUILD_TESTS      "Build unit tests across all subprojects" ON)
 option(QUANT_CPP_BUILD_BENCHMARKS "Build benchmark programs" ON)
 option(QUANT_CPP_BUILD_EXAMPLES   "Build example programs" OFF)
 option(QUANT_CPP_ENABLE_WARNINGS  "Enable strict compiler warnings" ON)
+option(QUANT_CPP_BUILD_PYTHON     "Build pybind11 Python bindings" OFF)
 
 # ------------------------------------------------------------------------------
 # Shared CMake Modules
@@ -47,3 +48,12 @@ set(ORDERFLOW_ENGINE_BUILD_EXAMPLES   ${QUANT_CPP_BUILD_EXAMPLES}   CACHE BOOL "
 set(ORDERFLOW_ENGINE_ENABLE_WARNINGS  ${QUANT_CPP_ENABLE_WARNINGS}  CACHE BOOL "" FORCE)
 
 add_subdirectory(libs/orderflow_engine)
+
+if(QUANT_CPP_BUILD_PYTHON)
+    get_target_property(_orderflow_engine_type orderflow_engine TYPE)
+    if(NOT _orderflow_engine_type STREQUAL "INTERFACE_LIBRARY")
+        set_target_properties(orderflow_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+    quant_cpp_ensure_pybind11()
+    add_subdirectory(python)
+endif()

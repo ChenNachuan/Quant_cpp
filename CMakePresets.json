@@ -29,6 +29,19 @@
         "QUANT_CPP_BUILD_BENCHMARKS": "ON",
         "QUANT_CPP_ENABLE_WARNINGS": "ON"
       }
+    },
+    {
+      "name": "python-release",
+      "displayName": "Python Release",
+      "description": "Optimized pybind11 extension with tests and benchmarks",
+      "binaryDir": "${sourceDir}/build/python-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "QUANT_CPP_BUILD_TESTS": "ON",
+        "QUANT_CPP_BUILD_BENCHMARKS": "ON",
+        "QUANT_CPP_BUILD_PYTHON": "ON",
+        "QUANT_CPP_ENABLE_WARNINGS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -39,6 +52,10 @@
     {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "python-release",
+      "configurePreset": "python-release"
     }
   ],
   "testPresets": [

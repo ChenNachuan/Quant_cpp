@@ -23,10 +23,9 @@
   - 订单簿引擎（[order_book.h](include/orderflow_engine/order_book.h)、[order_book.cpp](src/order_book.cpp)：`apply`、`reset`、`on_add`、`on_cancel`、`on_execute`、`pending_trade_` 乱序兜底、三段集合竞价状态机与 `initial_capacity` 预分配）
   - 单元测试套件（[test_order_book.cpp](tests/test_order_book.cpp)、[test_order_pool.cpp](tests/test_order_pool.cpp)、[test_price_level_side.cpp](tests/test_price_level_side.cpp)：基于 GoogleTest，覆盖盘口全路径、对象池压测与价位表随机对拍）
   - 回放基准与快照校验工具（[replay_benchmark.cpp](benchmarks/replay_benchmark.cpp)、[verify_snapshots.cpp](benchmarks/verify_snapshots.cpp)）
-- **进行中**
-  - 19 维微观结构特征提取器（`BookSnapshot` / `FeatureExtractor`）
-- **计划中**
-  - `pybind11` Python 绑定接口
+  - 特征提取器（[features.h](include/orderflow_engine/features.h)、[features.cpp](src/features.cpp)）：固定 160B 的 `BookSnapshot` POD 与无状态 `FeatureExtractor`
+  - 特征单元测试（[test_features.cpp](tests/test_features.cpp)）：手算深度、OLS、交叉盘口与时间转换
+  - Python 绑定（[`../../python`](../../python)）：pybind11/NumPy 结构化数组接口与 Python `unittest`
 
 ## 目录结构
 
@@ -50,24 +49,27 @@ Orderflow_engine/
 │       │   ├── price_level_side_soa.h  # flat_soa 紧凑 SoA 数组后端
 │       │   └── price_level_side_map.h  # std::map 对照后端
 │       ├── types.h             # EventType, Side, Event
+│       ├── features.h          # 160B BookSnapshot 与 FeatureExtractor
 │       ├── order.h             # Order 活跃挂单节点
 │       ├── order_pool.h        # OrderPool 分段对象池
 │       ├── price_level.h       # PriceLevel 单价位 FIFO 队列
 │       └── order_book.h        # OrderBook 订单簿接口
 ├── src/
 │   ├── price_level.cpp         # PriceLevel 实现
-│   └── order_book.cpp          # OrderBook 实现
+│   ├── order_book.cpp          # OrderBook 实现
+│   └── features.cpp            # 19 维特征实现
 ├── tests/
 │   ├── CMakeLists.txt
 │   ├── test_order_book.cpp     # OrderBook 单元测试（GoogleTest）
 │   ├── test_order_pool.cpp     # OrderPool 单元测试（GoogleTest）
-│   └── test_price_level_side.cpp # PriceLevelSide 单元测试（GoogleTest）
+│   ├── test_price_level_side.cpp # PriceLevelSide 单元测试（GoogleTest）
+│   └── test_features.cpp       # 特征提取单元测试
 ├── benchmarks/
 │   ├── CMakeLists.txt
 │   ├── event_source.h/.cpp     # Mock 与文件事件源
 │   ├── replay_benchmark.cpp    # 吞吐与尾部延迟回放基准
 │   └── verify_snapshots.cpp    # 快照一致性校验 CLI
-└── pybind/                     # Python 绑定（规划中）
+└── ../../python/               # pybind11 Python 扩展与 unittest
 ```
 
 ## 依赖环境
@@ -79,7 +81,7 @@ Orderflow_engine/
   - `absl`：优先 `find_package(absl)`，未安装时由 `FetchContent` 拉取 `abseil-cpp 20250127.0`；
   - `std`：零第三方依赖（`std::unordered_map`）。
 - **单元测试**：GoogleTest（优先查找本地已安装的 `GTest`，未安装时由 CMake `FetchContent` 自动拉取 `v1.15.2`）
-- **Python 集成层（规划中）**：Python 3.10+、`pybind11`、NumPy、PyArrow
+- **Python 集成层**：Python 3.10+、`pybind11`（Python 3.14 使用 v3.0.1）、NumPy、PyArrow
 
 ## 构建与测试
 
@@ -107,7 +109,7 @@ cmake --build build
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
 cmake --build build/release -j
 ./build/release/libs/orderflow_engine/benchmarks/orderflow_replay_bench --scenario normal
-# 大深度盘口可指定 --initial-capacity 131072；--snapshot-every 100 可测前 10 档快照采样
+# 大深度盘口可指定 --initial-capacity 131072；--snapshot-every 100 可测 19 维特征快照采样
 ./build/release/libs/orderflow_engine/benchmarks/orderflow_replay_bench --scenario deep --initial-capacity 131072 --snapshot-every 100
 # ETF（0.001 元最小变动价位）可指定 --tick-size 10
 ./build/release/libs/orderflow_engine/benchmarks/orderflow_replay_bench --input <etf.bin> --tick-size 10 --snapshot-every 100
